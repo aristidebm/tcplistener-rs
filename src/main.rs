@@ -1,9 +1,7 @@
-use std::io::{self, BufRead, BufReader, BufWriter};
+use std::io::{self, BufRead, BufReader, BufWriter, Write}; // Write added — fixes E0599
 use std::net::{TcpListener, TcpStream};
 use std::thread;
-use std::iter::{Iterator};
 use std::time::{Duration, Instant};
-
 
 #[derive(Debug, Clone)]
 struct Message {
@@ -12,7 +10,6 @@ struct Message {
     content: Vec<String>,
     date: Instant,
 }
-
 
 struct Peer {
     local_addr: String,
@@ -36,7 +33,7 @@ impl Peer {
     }
 
     fn talk(&mut self, message: &str) -> io::Result<()> {
-        write!(self.writer, "{}", message)?;
+        write!(self.writer, "{}", message)?; // works now that Write is in scope
         self.writer.flush()?;
         let _ = self.outgoing(message);
         Ok(())
@@ -51,7 +48,7 @@ impl Peer {
         };
         let cloned = message.clone();
         self.messages.push(message);
-        return cloned;
+        cloned
     }
 
     fn outgoing(&mut self, message: &str) -> Message {
@@ -63,56 +60,81 @@ impl Peer {
         };
         let cloned = message.clone();
         self.messages.push(message);
-        return cloned;
+        cloned
     }
 
     fn analyze_and_respond(&mut self, message: Message) -> io::Result<()> {
-        if let Some(message) = message.content.get(0) {
-            self.talk(&message)?;
+        if let Some(content) = message.content.first() {
+            self.talk(content)?;
         }
         Ok(())
     }
 
-    fn listen(&mut self) -> impl Iterator<Item = io::Result<Message>> {
-        let mut lines = self.reader.lines();
-        std::iter::from_fn(move || {
-            match lines.next() {
-                Some(Ok(message)) => Some(Ok(self.incoming(&message))),
-                Some(Err(e)) => Some(Err(e)),
-                None => None,
-            }
-        })
-    }
+    // listen() removed — see chat() below for why.
 
     fn chat(&mut self) {
-        let result = self.talk(&format!("welcome {} to the show !!!", self.remote_addr));
-        if result.is_err() {
+        let welcome = format!("welcome {} to the show !!!\n", self.remote_addr);
+        if self.talk(&welcome).is_err() {
             eprintln!("closing the connection from {}", self.remote_addr);
-            return
+            return;
         }
-        for message in self.listen() {
-            match message {
-                Ok(message) => {
-                    self.analyze_and_respond(message);
-                },
+
+        // Why read_line instead of returning impl Iterator<Item=…> from listen():
+        //
+        // BufRead::lines() consumes the reader (fn lines(self)), so calling
+        // self.reader.lines() would *move* self.reader out of the struct — illegal
+        // behind &mut self (E0507).
+        //
+        // Using (&mut self.reader).lines() avoids the move, but then the iterator
+        // holds a mutable borrow of self for its whole lifetime, making any call
+        // to self.incoming() or self.analyze_and_respond() inside the loop a
+        // second simultaneous mutable borrow (E0499 / E0502).
+        //
+        // read_line() borrows self.reader only for the duration of each call, so
+        // the borrow is released before we touch the rest of self.
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match self.reader.read_line(&mut line) {
+                Ok(0) => break, // clean EOF / connection closed
+                Ok(_) => {
+                    // trim_end removes the trailing \n/\r\n from the wire
+                    let trimmed = line.trim_end().to_string();
+                    let message = self.incoming(&trimmed);
+                    if let Err(e) = self.analyze_and_respond(message) {
+                        eprintln!(
+                            "error responding to {}: {}",
+                            self.remote_addr, e
+                        );
+                    }
+                }
                 Err(e) => {
-                    eprintln!("got an error while listerning to {}: {}", self.remote_addr, e);
+                    eprintln!(
+                        "got an error while listening to {}: {}",
+                        self.remote_addr, e
+                    );
+                    break;
                 }
             }
-        } 
+        }
     }
 }
 
 fn handle_client(mut peer: Peer) {
-    println!("client {} arrived at the show at {:?}", peer.remote_addr, Instant::now());
+    println!(
+        "client {} arrived at the show at {:?}",
+        peer.remote_addr,
+        Instant::now()
+    );
     peer.chat();
 }
 
 fn main() {
     let listen_addr = "0.0.0.0:9000";
     let listener = TcpListener::bind(listen_addr)
-        .expect(&format!("cannot bind the listener on port {listen_addr}"));
+        .unwrap_or_else(|_| panic!("cannot bind the listener on port {listen_addr}"));
     println!("the server has started and is running at {}", listen_addr);
+
     for conn in listener.incoming() {
         match conn {
             Ok(conn) => match Peer::build(conn) {
@@ -121,11 +143,10 @@ fn main() {
                         println!("spawning thread for client {}", peer.remote_addr);
                         handle_client(peer);
                     });
-                },
+                }
                 Err(_) => {
                     eprintln!("there is an error while creating a peer");
-                    continue;
-                },
+                }
             },
             Err(_) => {
                 eprintln!("Got a connection error");
