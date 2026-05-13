@@ -21,7 +21,7 @@ struct Peer {
 
 impl Peer {
     fn build(conn: TcpStream) -> io::Result<Self> {
-        conn.set_read_timeout(Some(Duration::new(10, 0)))?;
+        // conn.set_read_timeout(Some(Duration::new(10, 0)))?;
         conn.set_write_timeout(Some(Duration::new(30, 0)))?;
         Ok(Peer {
             local_addr: conn.local_addr()?.to_string(),
@@ -47,7 +47,11 @@ impl Peer {
             date: Instant::now(),
         };
         let cloned = message.clone();
-        self.messages.push(message);
+        self.messages.push(message.clone());
+        println!(
+            "Receiving message from {} to {} at {:?}",
+            message.from, message.to, message.date
+        );
         cloned
     }
 
@@ -59,7 +63,11 @@ impl Peer {
             date: Instant::now(),
         };
         let cloned = message.clone();
-        self.messages.push(message);
+        self.messages.push(message.clone());
+        println!(
+            "Sending message from {} to {} at {:?}",
+            message.from, message.to, message.date
+        );
         cloned
     }
 
@@ -102,10 +110,7 @@ impl Peer {
                     let trimmed = line.trim_end().to_string();
                     let message = self.incoming(&trimmed);
                     if let Err(e) = self.analyze_and_respond(message) {
-                        eprintln!(
-                            "error responding to {}: {}",
-                            self.remote_addr, e
-                        );
+                        eprintln!("error responding to {}: {}", self.remote_addr, e);
                     }
                 }
                 Err(e) => {
